@@ -31,5 +31,5 @@ jobs:
         run: pnpm exec expo export --platform web
       - name: Deploy to Expo Hosting
         env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_TOKEN: ${{ secrets.ZUl-1_YRdGekpjAzsS6cn30OT-ln2bfsncl2SP7q }}
         run: npx --yes eas-cli deploy --prod --non-interactive
