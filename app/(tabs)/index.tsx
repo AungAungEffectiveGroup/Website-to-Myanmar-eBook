@@ -16,7 +16,7 @@ import {
   contentKeyFor,
   crawlSameOrigin,
   findDuplicates,
-  topicFor,
+  makeTopicResolver,
   extractLinks,
   fetchHtml,
   fileNameFor,
@@ -25,7 +25,7 @@ import {
   type PageLink,
 } from "@/lib/mm-pipeline";
 import { shareFile, writeZip } from "@/lib/mm-files";
-import { translateChunk } from "@/lib/translate";
+import { trpc } from "@/lib/trpc";
 
 type ReviewMode = "archive" | "topics" | "deck";
 type ResultTab = "related" | "translation" | "slides";
@@ -389,7 +389,7 @@ export default function HomeScreen() {
   const cancelRef = useRef(false);
   const [archiveSelectedUrls, setArchiveSelectedUrls] = useState<string[]>([]);
   const [deckSelectedUrls, setDeckSelectedUrls] = useState<string[]>([]);
-  const styleTranslateMutation = { mutateAsync: ({ text }: { text: string }) => translateChunk(text) };
+  const styleTranslateMutation = trpc.translation.translate.useMutation();
 
   const isValidUrl = useMemo(() => {
     try {
@@ -418,9 +418,10 @@ export default function HomeScreen() {
 
   const topics = useMemo(() => {
     const groups = new Map<string, PageDoc[]>();
+    const topicOf = makeTopicResolver(docs.filter((d) => d.status !== "error").map((d) => d.url));
     for (const doc of docs) {
       if (doc.status === "error" && !doc.markdown) continue;
-      const topic = topicFor(doc.url);
+      const topic = topicOf(doc.url);
       groups.set(topic, [...(groups.get(topic) ?? []), doc]);
     }
     return Array.from(groups.entries()).map(([topic, list]) => ({
