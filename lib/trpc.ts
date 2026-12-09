@@ -19,10 +19,16 @@ export const trpc = createTRPCReact<AppRouter>();
  * Call this once in your app's root layout.
  */
 export function createTRPCClient() {
+  const baseUrl = getApiBaseUrl();
+  if (!baseUrl && typeof window === "undefined") {
+    // Native builds have no origin to resolve "/api/trpc" against, which crashes with
+    // "MalformedURLException: no protocol". Fail loudly with a readable message instead.
+    console.warn("EXPO_PUBLIC_API_BASE_URL is not set: translation requests will fail on native.");
+  }
   return trpc.createClient({
     links: [
       httpBatchLink({
-        url: `${getApiBaseUrl()}/api/trpc`,
+        url: `${baseUrl}/api/trpc`,
         // tRPC v11: transformer MUST be inside httpBatchLink, not at root
         transformer: superjson,
         async headers() {

@@ -79,6 +79,13 @@ export function extractLinks(html: string, baseUrl: string, pathPrefix = "/"): P
   } catch {
     return [];
   }
+  // Docs sites (MkDocs etc.) serve pages as directories and use relative links such as
+  // "install-python/". normalizeUrl() strips the trailing slash, which would make
+  // /uv/guides + "install-python/" resolve to /uv/install-python (404). Restore the slash
+  // for extension-less paths so relative links resolve against the page's own folder.
+  if (!base.pathname.endsWith("/") && !/\.[a-z0-9]+$/i.test(base.pathname.split("/").pop() || "")) {
+    base.pathname += "/";
+  }
 
   const seen = new Set<string>();
   const out: PageLink[] = [];

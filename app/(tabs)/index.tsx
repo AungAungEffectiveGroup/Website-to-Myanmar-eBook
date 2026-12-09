@@ -25,7 +25,7 @@ import {
   type PageLink,
 } from "@/lib/mm-pipeline";
 import { shareFile, writeZip } from "@/lib/mm-files";
-import { trpc } from "@/lib/trpc";
+import { translateChunk } from "@/lib/translate";
 
 type ReviewMode = "archive" | "topics" | "deck";
 type ResultTab = "related" | "translation" | "slides";
@@ -389,7 +389,7 @@ export default function HomeScreen() {
   const cancelRef = useRef(false);
   const [archiveSelectedUrls, setArchiveSelectedUrls] = useState<string[]>([]);
   const [deckSelectedUrls, setDeckSelectedUrls] = useState<string[]>([]);
-  const styleTranslateMutation = trpc.translation.translate.useMutation();
+  const styleTranslateMutation = { mutateAsync: ({ text }: { text: string }) => translateChunk(text) };
 
   const isValidUrl = useMemo(() => {
     try {
