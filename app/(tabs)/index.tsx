@@ -389,7 +389,11 @@ export default function HomeScreen() {
   const cancelRef = useRef(false);
   const [archiveSelectedUrls, setArchiveSelectedUrls] = useState<string[]>([]);
   const [deckSelectedUrls, setDeckSelectedUrls] = useState<string[]>([]);
-  const styleTranslateMutation = trpc.translation.translate.useMutation();
+  const styleTranslateMutation = trpc.translation.translate.useMutation({
+  onError: (error) => {
+    console.error("[translation] mutation error:", error);
+  },
+});
 
   const isValidUrl = useMemo(() => {
     try {
