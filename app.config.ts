@@ -6,7 +6,7 @@ import type { ExpoConfig } from "expo/config";
 // e.g., "my-app" created at 2024-01-15 10:30:45 -> "space.manus.my.app.t20240115103045"
 // Bundle ID can only contain letters, numbers, and dots
 // Android requires each dot-separated segment to start with a letter
-const rawBundleId = "space.manus.mm.extract.x78f702.t133002289103059";
+const rawBundleId = "space.manus.mmextract.t110346254726430";
 const bundleId =
   rawBundleId
     .replace(/[-_]/g, ".") // Replace hyphens/underscores with dots
@@ -29,7 +29,7 @@ const schemeFromBundleId = `manus${timestamp}`;
 const env = {
   // App branding - update these values directly (do not use env vars)
   appName: "MM Extract",
-  appSlug: "mm-extract-78f702",
+  appSlug: "mmextract",
   // Durable project logo metadata; native launcher files remain local assets below.
   logoUrl: "https://files.manuscdn.com/user_upload_by_module/session_file/310519663858909289/knYQHIKrRPhBSyWG.png",
   scheme: schemeFromBundleId,
@@ -106,6 +106,7 @@ const config: ExpoConfig = {
   plugins: [
     "expo-asset",
     "expo-router",
+    "expo-sharing",
     [
       "expo-audio",
       {
