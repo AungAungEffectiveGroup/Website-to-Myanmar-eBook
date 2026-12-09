@@ -55,7 +55,7 @@ const publicRuntime = {
     process.env.VITE_APP_ID ??
     process.env.EXPO_PUBLIC_APP_ID ??
     "",
-  apiBaseUrl: process.env.EXPO_PUBLIC_API_BASE_URL ?? "",
+  apiBaseUrl: process.env.EXPO_PUBLIC_API_BASE_URL || "https://mmextract-8xxowvmn.manus.space",
 };
 
 const config: ExpoConfig = {
@@ -100,7 +100,7 @@ const config: ExpoConfig = {
   },
   web: {
     bundler: "metro",
-    output: "server",
+    output: "static",
     favicon: "./assets/images/favicon.png",
   },
   plugins: [
