@@ -12,6 +12,17 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
+import {
+  composeMarkdown,
+  extractLinks,
+  fetchHtml,
+  fileNameFor,
+  htmlToMarkdown,
+  translateToMyanmar,
+  type PageDoc,
+  type PageLink,
+} from "@/lib/mm-pipeline";
+import { shareFile, writeMarkdown } from "@/lib/mm-files";
 
 type ResultTab = "related" | "translation" | "slides";
 
@@ -21,6 +32,9 @@ type ExtractedContent = {
   headings: string[];
   statusLabel: string;
   sourceType: "HTML" | "JSON" | "TEXT";
+  sourceUrl?: string;
+  markdown?: string;
+  links?: PageLink[];
 };
 
 type ExtractorError = {
@@ -90,7 +104,7 @@ const extractTag = (html: string, tag: string) => {
   return match ? normalizeText(stripHtml(match[1])) : "";
 };
 
-const parseHtml = (html: string, statusLabel: string): ExtractedContent => {
+const parseHtml = (html: string, statusLabel: string, pageUrl: string): ExtractedContent => {
   const text = stripHtml(html);
   const headings = Array.from(html.matchAll(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/gi))
     .map((match) => normalizeText(stripHtml(match[1])))
@@ -107,6 +121,9 @@ const parseHtml = (html: string, statusLabel: string): ExtractedContent => {
     headings,
     statusLabel,
     sourceType: "HTML",
+    sourceUrl: pageUrl,
+    markdown: htmlToMarkdown(html).markdown,
+    links: extractLinks(html, pageUrl),
   };
 };
 
@@ -167,7 +184,7 @@ const extractFromUrl = async (url: string): Promise<ExtractedContent> => {
     }
 
     if (contentType.toLowerCase().includes("html") || startsLikeHtml) {
-      return parseHtml(body, statusLabel);
+      return parseHtml(body, statusLabel, url);
     }
 
     if (trimmed.length < 8) {
@@ -279,6 +296,9 @@ export default function HomeScreen() {
   const [exported, setExported] = useState(false);
   const [urlTouched, setUrlTouched] = useState(false);
   const [toast, setToast] = useState("");
+  const [docs, setDocs] = useState<PageDoc[]>([]);
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [progressText, setProgressText] = useState("");
 
   const isValidUrl = useMemo(() => {
     try {
@@ -295,6 +315,9 @@ export default function HomeScreen() {
     setToast("");
     if (useSample) {
       setContent(SAMPLE_CONTENT);
+      setDocs([
+        { url: "sample", title: SAMPLE_CONTENT.title, markdown: SAMPLE_CONTENT.text, translated: "", status: "pending" },
+      ]);
       setError(null);
       setToast("Sample content ကို Review အတွက် ပြင်ဆင်ပြီးပါပြီ");
       return;
@@ -315,6 +338,22 @@ export default function HomeScreen() {
     try {
       const result = await extractFromUrl(url.trim());
       setContent(result);
+      setDocs([
+        {
+          url: result.sourceUrl ?? url.trim(),
+          title: result.title,
+          markdown: result.markdown || result.text,
+          translated: "",
+          status: "pending",
+        },
+        ...(result.links ?? []).map((link) => ({
+          url: link.url,
+          title: link.title,
+          markdown: "",
+          translated: "",
+          status: "pending" as const,
+        })),
+      ]);
       setToast("Extract ပြီးပါပြီ — Review tab ကို စစ်ကြည့်ပါ");
     } catch (extractError) {
       setError(friendlyError(extractError));
@@ -323,18 +362,78 @@ export default function HomeScreen() {
     }
   };
 
+  const updateDoc = (index: number, patch: Partial<PageDoc>) =>
+    setDocs((prev) => prev.map((doc, i) => (i === index ? { ...doc, ...patch } : doc)));
+
+  // Fetch each related page, convert to Markdown and translate to Myanmar.
+  const processAll = async (mainOnly = false) => {
+    if (isProcessing || docs.length === 0) return;
+    setIsProcessing(true);
+    setExported(false);
+    setToast("");
+    const total = mainOnly ? 1 : docs.length;
+    let okCount = 0;
+    let failCount = 0;
+    for (let i = 0; i < total; i++) {
+      const doc = docs[i];
+      if (doc.status === "done") {
+        okCount += 1;
+        continue;
+      }
+      setProgressText(`${i + 1}/${total} · ${doc.title.slice(0, 36)}`);
+      updateDoc(i, { status: "working", error: undefined });
+      try {
+        let markdown = doc.markdown;
+        let title = doc.title;
+        if (!markdown) {
+          const html = await fetchHtml(doc.url);
+          const parsed = htmlToMarkdown(html);
+          markdown = parsed.markdown;
+          if (parsed.title) title = parsed.title;
+        }
+        if (markdown.length < 20) throw new Error("ဖတ်လို့ရတဲ့ စာသား မတွေ့ပါ");
+        const translated = await translateToMyanmar(`# ${title}\n\n${markdown}`);
+        updateDoc(i, { title, markdown, translated, status: "done" });
+        okCount += 1;
+      } catch (processError) {
+        failCount += 1;
+        updateDoc(i, {
+          status: "error",
+          error: processError instanceof Error ? processError.message : "Unknown error",
+        });
+      }
+    }
+    setIsProcessing(false);
+    setProgressText("");
+    setToast(`ဘာသာပြန်ပြီး ${okCount} ခု${failCount ? ` · မအောင်မြင် ${failCount} ခု` : ""}`);
+  };
+
+  const shareDocs = async (list: PageDoc[], fileName: string, label: string) => {
+    const combined = list.map((doc) => composeMarkdown(doc)).join("\n\n---\n\n");
+    try {
+      const uri = writeMarkdown(fileName, combined);
+      await shareFile(uri, label);
+      setExported(true);
+      setToast(`.md ဖိုင် ပြင်ဆင်ပြီးပါပြီ (${list.length} page)`);
+    } catch {
+      // Fallback: share the Markdown as plain text if file sharing is unavailable.
+      try {
+        await Share.share({ message: combined, title: label });
+        setExported(true);
+      } catch {
+        setToast("Share မလုပ်နိုင်ပါ — ပြန်ကြိုးစားပါ");
+      }
+    }
+  };
+
   const handleExport = async () => {
     if (!content) return;
-    setExported(true);
-    setToast("PowerPoint-ready outline ကို Export အတွက် ပြင်ဆင်ပြီးပါပြီ");
-    try {
-      await Share.share({
-        message: `${content.title}\n\n${content.text}`,
-        title: "MM Extract export",
-      });
-    } catch {
-      // Web preview and devices without a share target still keep the visible exported state.
+    const done = docs.filter((doc) => doc.status === "done");
+    if (done.length === 0) {
+      setToast("အရင်ဆုံး 'ဘာသာပြန် + .md ထုတ်မယ်' ကို နှိပ်ပါ");
+      return;
     }
+    await shareDocs(done, "MM-Extract-all.md", "MM Extract (.md)");
   };
 
   const renderTabContent = () => {
@@ -351,7 +450,19 @@ export default function HomeScreen() {
               <Text style={styles.tabBodyMeta}>မြန်မာဘာသာဖြင့် ရှင်းလင်းတင်ပြထားသည်</Text>
             </View>
           </View>
-          <Text style={styles.tabBodyText}>{content.text}</Text>
+          <Text style={styles.tabBodyText}>
+            {docs[0]?.status === "done" ? docs[0].translated.slice(0, 3000) : content.text}
+          </Text>
+          {docs[0]?.status !== "done" ? (
+            <Pressable
+              disabled={isProcessing}
+              onPress={() => processAll(true)}
+              style={({ pressed }) => [styles.extractButton, { marginTop: 14, alignSelf: "flex-start" }, pressed && styles.pressed, isProcessing && styles.disabledButton]}
+            >
+              {isProcessing ? <ActivityIndicator size="small" color={palette.paper} /> : null}
+              <Text style={styles.extractButtonText}>{isProcessing ? progressText || "ဘာသာပြန်နေသည်" : "မြန်မာလို ဘာသာပြန်မယ်"}</Text>
+            </Pressable>
+          ) : null}
           <View style={styles.tipRow}>
             <Ionicons name="sparkles-outline" size={17} color={palette.blue} />
             <Text style={styles.tipText}>အဓိကအချက်တွေကို slide အဖြစ် ပြောင်းရန် အဆင်သင့်</Text>
@@ -381,17 +492,48 @@ export default function HomeScreen() {
     return (
       <View style={styles.tabBody}>
         <Text style={styles.tabBodyTitle}>Related pages</Text>
-        <Text style={styles.tabBodyMeta}>Extract လုပ်ထားသော source ထဲမှ ဆက်စပ်အပိုင်းများ</Text>
+        <Text style={styles.tabBodyMeta}>
+          {docs.length > 1 ? `ဆက်စပ် link ${docs.length - 1} ခု တွေ့ပါပြီ` : "ဆက်စပ် link မတွေ့ပါ"}
+        </Text>
+        <Pressable
+          disabled={isProcessing}
+          onPress={() => processAll(false)}
+          style={({ pressed }) => [styles.extractButton, { marginTop: 14, alignSelf: "flex-start" }, pressed && styles.pressed, isProcessing && styles.disabledButton]}
+        >
+          {isProcessing ? <ActivityIndicator size="small" color={palette.paper} /> : null}
+          <Text style={styles.extractButtonText}>{isProcessing ? progressText || "လုပ်ဆောင်နေသည်" : "ဘာသာပြန် + .md ထုတ်မယ်"}</Text>
+        </Pressable>
         <View style={styles.relatedList}>
-          {(content.headings.length ? content.headings : ["Documentation overview", "Key takeaways", "Next steps"]).map(
-            (heading, index) => (
-              <View key={`${heading}-${index}`} style={styles.relatedRow}>
-                <View style={styles.relatedDot} />
-                <Text style={styles.relatedText}>{heading}</Text>
-                <Ionicons name="chevron-forward" size={16} color={palette.mutedDark} />
+          {docs.map((doc, index) => (
+            <View key={`${doc.url}-${index}`} style={styles.relatedRow}>
+              <View
+                style={[
+                  styles.relatedDot,
+                  doc.status === "done" && { backgroundColor: palette.green },
+                  doc.status === "error" && { backgroundColor: palette.red },
+                  doc.status === "working" && { backgroundColor: palette.yellow },
+                ]}
+              />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.relatedText} numberOfLines={2}>{index === 0 ? `Main · ${doc.title}` : doc.title}</Text>
+                {doc.status === "error" ? <Text style={styles.tabBodyMeta}>{doc.error}</Text> : null}
               </View>
-            ),
-          )}
+              {doc.status === "done" ? (
+                <Pressable
+                  onPress={() => shareDocs([doc], fileNameFor(doc.url, index + 1), doc.title)}
+                  hitSlop={10}
+                >
+                  <Ionicons name="share-outline" size={20} color={palette.blue} />
+                </Pressable>
+              ) : (
+                <Ionicons
+                  name={doc.status === "working" ? "time-outline" : doc.status === "error" ? "alert-circle" : "ellipse-outline"}
+                  size={18}
+                  color={palette.mutedDark}
+                />
+              )}
+            </View>
+          ))}
         </View>
       </View>
     );
