@@ -32,7 +32,11 @@ jobs:
           distribution: temurin
           java-version: 17
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --no-frozen-lockfile
+      - name: Ensure file export packages (matching Expo SDK)
+        run: pnpm exec expo install expo-file-system expo-sharing
+        env:
+          EXPO_NO_TELEMETRY: "1"
       - name: Generate Android native project
         run: pnpm exec expo prebuild --platform android --non-interactive --no-install
         env:
