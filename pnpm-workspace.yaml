@@ -1,0 +1,7 @@
+packages:
+  - '.'
+
+allowBuilds:
+  pnpm: true
+  esbuild: true
+  unrs-resolver: true

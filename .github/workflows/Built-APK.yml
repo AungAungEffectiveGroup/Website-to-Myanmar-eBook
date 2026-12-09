@@ -20,7 +20,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: 9.12.0
+          version: pnpm@12.28.0
           run_install: false
 
       - name: Set up Node.js
