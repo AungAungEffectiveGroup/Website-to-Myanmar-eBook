@@ -79,13 +79,6 @@ export function extractLinks(html: string, baseUrl: string, pathPrefix = "/"): P
   } catch {
     return [];
   }
-  // Docs sites (MkDocs etc.) serve pages as directories and use relative links such as
-  // "install-python/". normalizeUrl() strips the trailing slash, which would make
-  // /uv/guides + "install-python/" resolve to /uv/install-python (404). Restore the slash
-  // for extension-less paths so relative links resolve against the page's own folder.
-  if (!base.pathname.endsWith("/") && !/\.[a-z0-9]+$/i.test(base.pathname.split("/").pop() || "")) {
-    base.pathname += "/";
-  }
 
   const seen = new Set<string>();
   const out: PageLink[] = [];
@@ -255,16 +248,42 @@ export function fileNameFor(url: string, index: number): string {
   return `${String(index).padStart(3, "0")}-${slug}.md`;
 }
 
-/** Topic = first folder under the docs root (e.g. /uv/concepts/x -> "concepts"). */
-export function topicFor(url: string): string {
+const LANG_SEGMENT = /^(en|my|mm|fr|de|es|pt|it|ja|ko|zh|ru|ar|hi|th|vi|id|tr|nl|pl|sv|uk|cs|ms)(-[a-z]{2,4})?$/i;
+
+const pathSegments = (url: string): string[] => {
   try {
     const parts = new URL(url).pathname.split("/").filter(Boolean);
-    if (parts.length >= 3) return parts[1];
-    if (parts.length === 2) return parts[0];
-    return parts[0] || "main";
+    // language folders like /en/ or /fr-ca/ are not topics
+    while (parts.length && LANG_SEGMENT.test(parts[0])) parts.shift();
+    return parts;
   } catch {
-    return "main";
+    return [];
   }
+};
+
+const prettyTopic = (value: string) => {
+  const text = decodeURIComponent(value).replace(/\.(html?|php)$/i, "").replace(/[-_]+/g, " ").trim();
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : "Main";
+};
+
+/**
+ * Builds a function url -> topic name for one crawl.
+ * Skips language folders (/en/) and a docs root shared by every page (e.g. /uv/),
+ * then uses the first remaining folder as the topic. Pages with no folder = "Main".
+ */
+export function makeTopicResolver(urls: string[]): (url: string) => string {
+  const all = urls.map(pathSegments);
+  const firsts = new Set(all.filter((p) => p.length > 0).map((p) => p[0].toLowerCase()));
+  const sharedRoot = all.length > 1 && all.every((p) => p.length > 0) && firsts.size === 1;
+  return (url: string) => {
+    let parts = pathSegments(url);
+    if (sharedRoot) parts = parts.slice(1);
+    return parts.length ? prettyTopic(parts[0]) : "Main";
+  };
+}
+
+export function topicFor(url: string): string {
+  return makeTopicResolver([url])(url);
 }
 
 /** Key used to detect pages that carry exactly the same readable content. */
