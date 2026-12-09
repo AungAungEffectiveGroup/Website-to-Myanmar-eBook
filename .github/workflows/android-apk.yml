@@ -1,64 +1,51 @@
 name: Android APK
-
 on:
   workflow_dispatch:
   push:
     branches: [main]
-
 concurrency:
   group: android-apk-${{ github.ref }}
   cancel-in-progress: true
-
 permissions:
   contents: read
-
 jobs:
   build-apk:
     name: Build Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 35
-
+    timeout-minutes: 45
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
         with:
           version: 9.12.0
           run_install: false
-
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
-
       - name: Set up Java
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
-
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-
       - name: Generate Android native project
         run: pnpm exec expo prebuild --platform android --non-interactive --no-install
         env:
           EXPO_NO_TELEMETRY: "1"
-
-      - name: Build installable debug APK
+      - name: Build installable release APK
         working-directory: android
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
-
+        run: ./gradlew assembleRelease --no-daemon --stacktrace
       - name: Rename APK
-        run: mkdir -p artifacts && cp android/app/build/outputs/apk/debug/app-debug.apk artifacts/mm-extract-debug.apk
-
+        run: mkdir -p artifacts && cp android/app/build/outputs/apk/release/app-release.apk artifacts/mm-extract.apk
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mm-extract-debug-apk
-          path: artifacts/mm-extract-debug.apk
+          name: mm-extract-apk
+          path: artifacts/mm-extract.apk
           if-no-files-found: error
           retention-days: 14
