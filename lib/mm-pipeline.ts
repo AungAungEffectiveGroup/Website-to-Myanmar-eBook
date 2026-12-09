@@ -1,5 +1,5 @@
-// Crawl related links, convert HTML to Markdown and translate to Myanmar (Burmese).
-// No API key needed: translation uses the public Google Translate "gtx" endpoint.
+// Full documentation extraction pipeline for MM Extract.
+// Keeps source structure, crawls same-origin HTML pages, and translates full content to Myanmar.
 
 export type PageLink = { url: string; title: string };
 
@@ -12,7 +12,18 @@ export type PageDoc = {
   error?: string;
 };
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+export type CrawlProgress = {
+  visited: number;
+  queued: number;
+  currentUrl: string;
+};
+
+export type CrawlResult = {
+  pages: Array<{ url: string; title: string; markdown: string; links: PageLink[] }>;
+  failures: Array<{ url: string; error: string }>;
+};
+
+const CRAWL_CONCURRENCY = 8;
 
 export const decodeEntities = (value: string) =>
   value
@@ -23,10 +34,16 @@ export const decodeEntities = (value: string) =>
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
     .replace(/&copy;/gi, "©")
-    .replace(/&#(\d+);/g, (_m, code) => String.fromCharCode(Number(code)));
+    .replace(/&#(\d+);/g, (_match, code) => String.fromCharCode(Number(code)));
 
 const stripTags = (value: string) =>
   decodeEntities(value.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+
+const normalizeUrl = (value: string) => {
+  const url = new URL(value);
+  url.hash = "";
+  return url.href.replace(/\/$/, "") || url.origin;
+};
 
 export async function fetchHtml(url: string, timeoutMs = 15000): Promise<string> {
   const controller = new AbortController();
@@ -37,44 +54,56 @@ export async function fetchHtml(url: string, timeoutMs = 15000): Promise<string>
       signal: controller.signal,
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return await response.text();
+    const contentType = response.headers.get("content-type") || "";
+    const body = await response.text();
+    if (contentType.includes("json") && /^\s*</.test(body)) {
+      throw new Error("JSON Parse error: Unexpected character: <");
+    }
+    return body;
   } finally {
     clearTimeout(timer);
   }
 }
 
 const SKIP_TITLES =
-  /^(sign in|sign up|log in|login|submit a request|skip to main content|home|español|deutsch|français|português|english)/i;
+  /^(sign in|sign up|log in|login|logout|submit a request|skip to main content|home|español|deutsch|français|português|english)$/i;
+const SKIP_PATHS =
+  /(^|\/)(login|logout|signin|signup|register|search|wp-admin)(\/|$)/i;
+const SKIP_EXTENSIONS =
+  /\.(png|jpe?g|gif|svg|webp|avif|pdf|zip|css|js|ico|xml|json|txt|csv|mp[34]|woff2?|ttf|docx?|xlsx?|pptx?)$/i;
 
-export function extractLinks(html: string, baseUrl: string, limit = 12): PageLink[] {
+export function extractLinks(html: string, baseUrl: string, pathPrefix = "/"): PageLink[] {
   let base: URL;
   try {
     base = new URL(baseUrl);
   } catch {
     return [];
   }
-  const seen = new Set<string>([base.href.replace(/\/$/, "")]);
+
+  const seen = new Set<string>();
   const out: PageLink[] = [];
   const re = /<a\s[^>]*?href\s*=\s*["']([^"'#]+)(?:#[^"']*)?["'][^>]*>([\s\S]*?)<\/a>/gi;
   for (const match of html.matchAll(re)) {
     const href = match[1].trim();
-    if (/^(mailto:|tel:|javascript:)/i.test(href)) continue;
+    if (/^(mailto:|tel:|javascript:|data:)/i.test(href)) continue;
     let target: URL;
     try {
       target = new URL(href, base);
     } catch {
       continue;
     }
+    if (target.protocol !== "http:" && target.protocol !== "https:") continue;
     if (target.origin !== base.origin) continue;
-    if (/\.(png|jpe?g|gif|svg|webp|pdf|zip|css|js|ico|xml)$/i.test(target.pathname)) continue;
+    const scopeRoot = pathPrefix === "/" ? "/" : pathPrefix.replace(/\/$/, "");
+    if (pathPrefix !== "/" && target.pathname !== scopeRoot && !target.pathname.startsWith(pathPrefix)) continue;
+    if (SKIP_PATHS.test(target.pathname) || SKIP_EXTENSIONS.test(target.pathname)) continue;
     target.hash = "";
-    const key = target.href.replace(/\/$/, "");
+    const key = normalizeUrl(target.href);
     if (seen.has(key)) continue;
     const title = stripTags(match[2]);
     if (!title || SKIP_TITLES.test(title)) continue;
     seen.add(key);
-    out.push({ url: target.href, title: title.slice(0, 90) });
-    if (out.length >= limit) break;
+    out.push({ url: key, title: title.slice(0, 120) });
   }
   return out;
 }
@@ -87,9 +116,7 @@ export function htmlToMarkdown(html: string): { title: string; markdown: string 
     .replace(/<(script|style|noscript|svg|template)[\s\S]*?<\/\1>/gi, " ")
     .replace(/<!--[\s\S]*?-->/g, " ");
   const main = body.match(/<main[\s\S]*?<\/main>/i) || body.match(/<article[\s\S]*?<\/article>/i);
-  body = main
-    ? main[0]
-    : body.replace(/<(nav|header|footer|aside|form)[\s\S]*?<\/\1>/gi, " ");
+  body = main ? main[0] : body.replace(/<(nav|header|footer|aside|form)[\s\S]*?<\/\1>/gi, " ");
 
   body = body
     .replace(/<h1[^>]*>/gi, "\n\n# ")
@@ -99,8 +126,12 @@ export function htmlToMarkdown(html: string): { title: string; markdown: string 
     .replace(/<\/h[1-6]>/gi, "\n")
     .replace(/<li[^>]*>/gi, "\n- ")
     .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|section|article|ul|ol|tr|table|blockquote)>/gi, "\n")
+    .replace(/<\/((p|div|section|article|ul|ol|tr|table|blockquote))>/gi, "\n")
     .replace(/<p[^>]*>/gi, "\n")
+    .replace(/<pre[^>]*>/gi, "\n\n```\n")
+    .replace(/<\/pre>/gi, "\n```\n")
+    .replace(/<code[^>]*>/gi, "`")
+    .replace(/<\/code>/gi, "`")
     .replace(/<[^>]+>/g, " ");
 
   const lines = decodeEntities(body)
@@ -117,75 +148,87 @@ export function htmlToMarkdown(html: string): { title: string; markdown: string 
   return { title, markdown: out.join("\n").trim() };
 }
 
-const GT_URL = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=my&dt=t";
+export async function crawlSameOrigin(
+  startUrl: string,
+  onProgress?: (progress: CrawlProgress) => void,
+  initialHtml?: string,
+  onPage?: (page: CrawlResult["pages"][number], progress: CrawlProgress) => void,
+): Promise<CrawlResult> {
+  const start = normalizeUrl(startUrl);
+  const startObject = new URL(start);
+  const origin = startObject.origin;
+  const firstPathSegment = startObject.pathname.split("/").filter(Boolean)[0];
+  const pathPrefix = firstPathSegment ? `/${firstPathSegment}/` : "/";
+  const queue = [start];
+  const queued = new Set(queue);
+  const visited = new Set<string>();
+  const pages: CrawlResult["pages"] = [];
+  const failures: CrawlResult["failures"] = [];
 
-async function translateChunk(chunk: string, attempt = 0): Promise<string> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
-  try {
-    const response = await fetch(GT_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: `q=${encodeURIComponent(chunk)}`,
-      signal: controller.signal,
-    });
-    if (!response.ok) throw new Error(`Translate HTTP ${response.status}`);
-    const data = (await response.json()) as unknown;
-    const segments = Array.isArray(data) && Array.isArray(data[0]) ? (data[0] as unknown[]) : [];
-    const text = segments
-      .map((segment) => (Array.isArray(segment) && typeof segment[0] === "string" ? segment[0] : ""))
-      .join("");
-    if (!text) throw new Error("Empty translation");
-    return text;
-  } catch (error) {
-    if (attempt < 2) {
-      await sleep(700 * (attempt + 1));
-      return translateChunk(chunk, attempt + 1);
-    }
-    throw error;
-  } finally {
-    clearTimeout(timer);
-  }
-}
+  let processed = 0;
+  while (queue.length > 0) {
+    const batch = queue.splice(0, CRAWL_CONCURRENCY);
+    batch.forEach((currentUrl) => visited.add(currentUrl));
+    onProgress?.({ visited: processed, queued: queue.length, currentUrl: batch[0] });
 
-export async function translateToMyanmar(
-  text: string,
-  onProgress?: (done: number, total: number) => void,
-): Promise<string> {
-  const chunks: string[] = [];
-  let current = "";
-  const pushLine = (line: string) => {
-    if (current && current.length + line.length + 1 > 3500) {
-      chunks.push(current);
-      current = line;
-    } else {
-      current = current ? `${current}\n${line}` : line;
-    }
-  };
-  for (const line of text.split("\n")) {
-    if (line.length > 3500) {
-      for (let i = 0; i < line.length; i += 3000) pushLine(line.slice(i, i + 3000));
-    } else {
-      pushLine(line);
-    }
-  }
-  if (current) chunks.push(current);
+    const results = await Promise.all(
+      batch.map(async (currentUrl) => {
+        try {
+          const html = currentUrl === start && initialHtml ? initialHtml : await fetchHtml(currentUrl);
+          const parsed = htmlToMarkdown(html);
+          if (parsed.markdown.length < 20) throw new Error("ဖတ်လို့ရတဲ့ စာသား မတွေ့ပါ");
+          const links = extractLinks(html, currentUrl, pathPrefix).filter((link) => new URL(link.url).origin === origin);
+          return {
+            page: {
+              url: currentUrl,
+              title: parsed.title || currentUrl,
+              markdown: parsed.markdown,
+              links,
+            },
+          };
+        } catch (error) {
+          return {
+            failure: {
+              url: currentUrl,
+              error: error instanceof Error ? error.message : "Unknown crawl error",
+            },
+          };
+        }
+      }),
+    );
 
-  const results: string[] = [];
-  for (let i = 0; i < chunks.length; i++) {
-    results.push(chunks[i].trim() ? await translateChunk(chunks[i]) : chunks[i]);
-    onProgress?.(i + 1, chunks.length);
-    await sleep(200);
+    for (const result of results) {
+      processed += 1;
+      if (result.page) {
+        pages.push(result.page);
+        onPage?.(result.page, {
+          visited: processed,
+          queued: queue.length,
+          currentUrl: result.page.url,
+        });
+        for (const link of result.page.links) {
+          const normalized = normalizeUrl(link.url);
+          if (!visited.has(normalized) && !queued.has(normalized)) {
+            queued.add(normalized);
+            queue.push(normalized);
+          }
+        }
+      } else if (result.failure) {
+        failures.push(result.failure);
+      }
+    }
+    onProgress?.({ visited: processed, queued: queue.length, currentUrl: batch[batch.length - 1] });
   }
-  return results.join("\n");
+
+  return { pages, failures };
 }
 
 export function composeMarkdown(doc: PageDoc): string {
-  const parts: string[] = [`> Source: ${doc.url}`, ""];
+  const parts: string[] = [`> Source: ${doc.url}`, "", `# ${doc.title}`, ""];
   if (doc.translated) {
     parts.push(doc.translated, "", "---", "", "## Original (English)", "", doc.markdown);
   } else {
-    parts.push(`# ${doc.title}`, "", doc.markdown);
+    parts.push(doc.markdown);
   }
   return parts.join("\n");
 }
@@ -200,7 +243,66 @@ export function fileNameFor(url: string, index: number): string {
       .replace(/^-+|-+$/g, "")
       .slice(0, 50) || "page";
   } catch {
-    // keep default slug
+    // Keep the default slug.
   }
-  return `${String(index).padStart(2, "0")}-${slug}.md`;
+  return `${String(index).padStart(3, "0")}-${slug}.md`;
+}
+
+/** Topic = first folder under the docs root (e.g. /uv/concepts/x -> "concepts"). */
+export function topicFor(url: string): string {
+  try {
+    const parts = new URL(url).pathname.split("/").filter(Boolean);
+    if (parts.length >= 3) return parts[1];
+    if (parts.length === 2) return parts[0];
+    return parts[0] || "main";
+  } catch {
+    return "main";
+  }
+}
+
+/** Key used to detect pages that carry exactly the same readable content. */
+export function contentKeyFor(markdown: string): string {
+  return markdown
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/[`*_>#\-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/** Canonical URL: drops index.html, query strings, trailing slashes, www. */
+export function canonicalUrlFor(url: string): string {
+  try {
+    const u = new URL(url);
+    u.hash = "";
+    u.search = "";
+    u.hostname = u.hostname.replace(/^www\./, "");
+    u.pathname = u.pathname.replace(/\/index\.html?$/i, "").replace(/\/+$/, "");
+    return u.href.replace(/\/$/, "");
+  } catch {
+    return url;
+  }
+}
+
+/** Map of duplicate page url -> url of the first (original) page. */
+export function findDuplicates(docs: Array<Pick<PageDoc, "url" | "markdown" | "status">>): Map<string, string> {
+  const byContent = new Map<string, string>();
+  const byUrl = new Map<string, string>();
+  const dupes = new Map<string, string>();
+  for (const doc of docs) {
+    if (doc.status === "error") continue;
+    const canon = canonicalUrlFor(doc.url);
+    const seenUrl = byUrl.get(canon);
+    if (seenUrl && seenUrl !== doc.url) {
+      dupes.set(doc.url, seenUrl);
+      continue;
+    }
+    byUrl.set(canon, doc.url);
+    const key = contentKeyFor(doc.markdown);
+    if (key.length < 40) continue;
+    const seen = byContent.get(key);
+    if (seen) dupes.set(doc.url, seen);
+    else byContent.set(key, doc.url);
+  }
+  return dupes;
 }
