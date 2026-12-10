@@ -45,7 +45,7 @@ const normalizeUrl = (value: string) => {
   return url.href.replace(/\/$/, "") || url.origin;
 };
 
-export async function fetchHtml(url: string, timeoutMs = 15000): Promise<string> {
+export async function fetchPage(url: string, timeoutMs = 15000): Promise<{ html: string; finalUrl: string }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -59,10 +59,33 @@ export async function fetchHtml(url: string, timeoutMs = 15000): Promise<string>
     if (contentType.includes("json") && /^\s*</.test(body)) {
       throw new Error("JSON Parse error: Unexpected character: <");
     }
-    return body;
+    // response.url is the address after redirects (e.g. /guide -> /guide/). Relative links
+    // must be resolved against THAT address, exactly like a browser does.
+    return { html: body, finalUrl: response.url || url };
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Many sites (static docs generators, WordPress, etc.) only serve a page at one of
+// "/path" or "/path/". Because we normalise URLs without the trailing slash, a 404 is
+// retried once with the other form before being reported as a failure.
+export async function fetchPageWithFallback(url: string): Promise<{ html: string; finalUrl: string }> {
+  try {
+    return await fetchPage(url);
+  } catch (error) {
+    if (!(error instanceof Error) || !/HTTP (404|403|410)/.test(error.message)) throw error;
+    const alt = url.endsWith("/") ? url.replace(/\/+$/, "") : `${url}/`;
+    try {
+      return await fetchPage(alt);
+    } catch {
+      throw error;
+    }
+  }
+}
+
+export async function fetchHtml(url: string, timeoutMs = 15000): Promise<string> {
+  return (await fetchPage(url, timeoutMs)).html;
 }
 
 const SKIP_TITLES =
@@ -78,6 +101,14 @@ export function extractLinks(html: string, baseUrl: string, pathPrefix = "/"): P
     base = new URL(baseUrl);
   } catch {
     return [];
+  }
+  const baseTag = html.match(/<base\s[^>]*href\s*=\s*["']([^"']+)["']/i);
+  if (baseTag) {
+    try {
+      base = new URL(baseTag[1], base);
+    } catch {
+      // Ignore an invalid <base href>.
+    }
   }
   // Docs sites (MkDocs etc.) serve pages as directories and use relative links such as
   // "install-python/". normalizeUrl() strips the trailing slash, which would make
@@ -181,10 +212,14 @@ export async function crawlSameOrigin(
     const results = await Promise.all(
       batch.map(async (currentUrl) => {
         try {
-          const html = currentUrl === start && initialHtml ? initialHtml : await fetchHtml(currentUrl);
+          const fetched =
+            currentUrl === start && initialHtml
+              ? { html: initialHtml, finalUrl: currentUrl }
+              : await fetchPageWithFallback(currentUrl);
+          const html = fetched.html;
           const parsed = htmlToMarkdown(html);
           if (parsed.markdown.length < 20) throw new Error("ဖတ်လို့ရတဲ့ စာသား မတွေ့ပါ");
-          const links = extractLinks(html, currentUrl, pathPrefix).filter((link) => new URL(link.url).origin === origin);
+          const links = extractLinks(html, fetched.finalUrl, pathPrefix).filter((link) => new URL(link.url).origin === origin);
           return {
             page: {
               url: currentUrl,

@@ -19,6 +19,7 @@ import {
   topicFor,
   extractLinks,
   fetchHtml,
+  fetchPageWithFallback,
   fileNameFor,
   htmlToMarkdown,
   type PageDoc,
@@ -611,7 +612,7 @@ export default function HomeScreen() {
         let markdown = doc.markdown;
         let title = doc.title;
         if (!markdown) {
-          const html = await fetchHtml(doc.url);
+          const { html } = await fetchPageWithFallback(doc.url);
           const parsed = htmlToMarkdown(html);
           markdown = parsed.markdown;
           if (parsed.title) title = parsed.title;
